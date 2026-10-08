@@ -1,0 +1,14 @@
+[package]
+name = "neo-launcher"
+description = "Launcher: find and open apps with a fuzzy search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+neo.workspace = true
+neo-desktop.workspace = true
+global-hotkey = "0.8"
+
+[build-dependencies]
+cc = "1"
