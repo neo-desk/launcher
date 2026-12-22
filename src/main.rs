@@ -29,6 +29,8 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use neo::prelude::*;
 use neo::{Image, Key, KeyEvent, Point, Proxy, Rect, Size, WindowGeometry, WindowState};
 use neo_desktop::Desktop;
+use neo_desktop::control::{Commands, Control};
+use serde_json::json;
 
 use apps::AppEntry;
 use habit::Habits;
@@ -46,6 +48,8 @@ const ASK_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘⇧A" } else { "Ct
 
 struct Launcher {
     desktop: Desktop,
+    /// Its commands, and the keys, rules and hooks of the settings files.
+    control: Control<Msg>,
     apps: Vec<AppEntry>,
     icons: HashMap<PathBuf, Image>,
     /// How many times each app has been opened from here.
@@ -89,6 +93,25 @@ enum Msg {
     Poll,
 }
 
+/// What the Launcher can be asked to do by name: from a key in its
+/// settings file, a hook, or `neo run launcher.…`.
+fn commands() -> Commands<Msg> {
+    Commands::new("neo-launcher", "launcher")
+        .add("toggle", "Shows the list of apps, or puts it away if it is showing.", || Msg::Toggle)
+        .add("ask", "Shows the bar for asking Apollo, or puts it away if it is showing.", || Msg::ToggleAsk)
+        .add("hide", "Puts the window away.", || Msg::Hide)
+        .with("search", "TEXT", "Puts TEXT in the search field, in place of what is there.", |a| Ok(Msg::Query(a.text(0)?)))
+        .add("next", "Chooses the next match.", || Msg::Move(1))
+        .add("previous", "Chooses the match before.", || Msg::Move(-1))
+        .with("move", "N", "Moves the choice N matches down, or up if N is less than nothing.", |a| Ok(Msg::Move(a.number(0)? as isize)))
+        .add("open", "Opens the chosen match, or asks Apollo what was typed in the bar for asking it.", || Msg::Launch)
+        .with("open-match", "N", "Opens the Nth match in the list (1 is the first).", |a| Ok(Msg::LaunchAt((a.number(0)? as usize).saturating_sub(1))))
+        .event("shown", "asking", "The window was shown: as the list of apps, or as the bar for asking Apollo if asking is true.")
+        .event("hidden", "", "The window was put away.")
+        .event("launched", "app, path", "An app was opened from the list: its name, and where it is.")
+        .event("asked", "question", "A question was handed to Apollo from the bar.")
+}
+
 fn history_path() -> PathBuf {
     neo_desktop::config_dir().join("launcher-history")
 }
@@ -107,7 +130,7 @@ fn save_habits(habits: &Habits) {
 
 impl Launcher {
     fn new(register_hotkey: bool, apps: Vec<AppEntry>, habits: Habits) -> Self {
-        let mut l = Self { desktop: Desktop::load(), apps, icons: HashMap::new(), habits, query: String::new(), results: vec![], selected: 0, asking: false, shown: true, focused: false, showings: 0, screen: Rect::ZERO, error: None, hotkeys: None, register_hotkey, quit: false };
+        let mut l = Self { desktop: Desktop::load(), control: Control::new(commands()), apps, icons: HashMap::new(), habits, query: String::new(), results: vec![], selected: 0, asking: false, shown: true, focused: false, showings: 0, screen: Rect::ZERO, error: None, hotkeys: None, register_hotkey, quit: false };
         l.search();
         l
     }
@@ -140,7 +163,15 @@ impl Launcher {
         self.search();
     }
 
+    /// Says the window was shown, once it knows as what.
+    fn say_shown(&self) {
+        self.control.emit("shown", json!({ "asking": self.asking }));
+    }
+
     fn hide(&mut self) {
+        if self.shown {
+            self.control.emit("hidden", json!({}));
+        }
         self.shown = false;
         self.focused = false;
         // Nothing would bring a hidden window back without the shortcut.
@@ -157,7 +188,10 @@ impl Launcher {
         }
         // Tests must not start Apollo.
         match if cfg!(test) { Ok(()) } else { neo_desktop::apollo::ask(&question) } {
-            Ok(()) => self.hide(),
+            Ok(()) => {
+                self.control.emit("asked", json!({ "question": question }));
+                self.hide();
+            }
             Err(e) => self.error = Some(format!("Could not ask Apollo: {e}")),
         }
     }
@@ -166,6 +200,7 @@ impl Launcher {
         let Some(app) = self.results.get(row).and_then(|i| self.apps.get(*i)).cloned() else { return };
         match apps::launch(&app) {
             Ok(()) => {
+                self.control.emit("launched", json!({ "app": app.name, "path": app.path.display().to_string() }));
                 self.habits.opened(&app.path, habit::now());
                 if self.register_hotkey {
                     save_habits(&self.habits);
@@ -218,6 +253,7 @@ impl App for Launcher {
     }
 
     fn start(&mut self, proxy: Proxy<Msg>) {
+        self.control.start(proxy.clone());
         // Icons are read in the background; the list works without them.
         let list = self.apps.clone();
         let icons_to = proxy.clone();
@@ -253,6 +289,9 @@ impl App for Launcher {
     }
 
     fn on_key(&self, k: &KeyEvent) -> Option<Msg> {
+        if let Some(m) = self.control.on_key(k, None) {
+            return Some(m);
+        }
         match k.key {
             Key::Up => Some(Msg::Move(-1)),
             Key::Down | Key::Tab => Some(Msg::Move(1)),
@@ -284,6 +323,7 @@ impl App for Launcher {
                 } else {
                     self.show();
                     self.asking = true;
+                    self.say_shown();
                 }
             }
             Msg::Toggle => {
@@ -294,6 +334,7 @@ impl App for Launcher {
                     self.apps = apps::discover();
                     self.show();
                     self.asking = false;
+                    self.say_shown();
                 }
             }
             Msg::Hide => self.hide(),
@@ -310,6 +351,10 @@ impl App for Launcher {
             Msg::Icons(batch) => self.icons.extend(batch),
             Msg::Poll => {
                 self.desktop.poll();
+                self.control.poll();
+                if let Some(e) = self.control.take_failure() {
+                    self.error = Some(e);
+                }
             }
         }
     }
@@ -475,6 +520,23 @@ mod tests {
         assert!(l.shown && !l.asking && l.window_state().size == Some(Size::new(WIDTH, HEIGHT)));
         l.update(Msg::ToggleAsk);
         assert!(l.shown && l.asking && l.query.is_empty());
+    }
+
+    #[test]
+    fn every_command_that_takes_nothing_can_be_run() {
+        let all = commands();
+        for info in all.commands().filter(|i| i.args.is_empty()) {
+            assert!(all.resolve(&neo_desktop::control::Invocation::new(&info.name)).is_ok(), "{}", info.name);
+        }
+    }
+
+    #[test]
+    fn a_command_can_open_a_match_by_its_place_in_the_list() {
+        let mut run = neo_desktop::control::Invocation::new("launcher.open-match");
+        run.args = vec![json!(2)];
+        assert!(matches!(commands().resolve(&run), Ok(Msg::LaunchAt(1))));
+        run.args = vec![];
+        assert!(commands().resolve(&run).is_err(), "it needs to know which");
     }
 
     #[test]
