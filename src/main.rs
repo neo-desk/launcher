@@ -278,29 +278,50 @@ impl Reactive for Launcher {
 
         // The apps, found again each time the list is shown, to pick up
         // apps installed since the last time.
-        let apps = only(ui, |m| matches!(m, Msg::Toggle).then_some(())).snapshot(&window, |(), w| w.shown && !w.asking).filter_map(|hides| (!hides).then(|| Rc::new(apps::discover()))).hold(Rc::new(self.apps));
+        let found = only(ui, |m| matches!(m, Msg::Toggle).then_some(())).snapshot(&window, |(), w| w.shown && !w.asking).filter_map(|hides| (!hides).then(|| Rc::new(apps::discover())));
+        let apps = found.hold(Rc::new(self.apps));
         // Icons are read in the background, once it starts; the list works without them.
         let icons = only(ui, |m| if let Msg::Icons(batch) = m { Some(batch) } else { None }).fold(Rc::new(HashMap::<PathBuf, Image>::new()), |icons, batch| {
             let mut icons = (**icons).clone();
             icons.extend(batch);
             Rc::new(icons)
         });
+        // Read for every app at the start, and again for each app found
+        // since without one: an app installed while the launcher runs (it
+        // stays running, hidden) would otherwise keep the plain glyph until
+        // the launcher was started again.
+        fn read_icons(list: Vec<AppEntry>, proxy: neo::Proxy<Msg>) {
+            if list.is_empty() {
+                return;
+            }
+            std::thread::spawn(move || {
+                for chunk in list.chunks(24) {
+                    let batch: Vec<(PathBuf, Image)> = chunk.iter().filter_map(|a| apps::icon(a).map(|i| (a.path.clone(), i))).collect();
+                    if !batch.is_empty() && !proxy.send(Msg::Icons(batch)) {
+                        return;
+                    }
+                }
+            });
+        }
+        let reader = Rc::new(std::cell::RefCell::new(None::<neo::Proxy<Msg>>));
         {
             let apps = apps.clone();
+            let reader = reader.clone();
             io.started
                 .listen(move |proxy| {
-                    let list: Vec<AppEntry> = (*apps.sample()).clone();
-                    std::thread::spawn(move || {
-                        for chunk in list.chunks(24) {
-                            let batch: Vec<(PathBuf, Image)> = chunk.iter().filter_map(|a| apps::icon(a).map(|i| (a.path.clone(), i))).collect();
-                            if !batch.is_empty() && !proxy.send(Msg::Icons(batch)) {
-                                return;
-                            }
-                        }
-                    });
+                    *reader.borrow_mut() = Some(proxy.clone());
+                    read_icons((*apps.sample()).clone(), proxy);
                 })
                 .forever();
         }
+        found
+            .snapshot(&icons, |apps, icons| apps.iter().filter(|a| !icons.contains_key(&a.path)).cloned().collect::<Vec<AppEntry>>())
+            .listen(move |missing| {
+                if let Some(proxy) = reader.borrow().clone() {
+                    read_icons(missing, proxy);
+                }
+            })
+            .forever();
 
         // What is typed, cleared each time the window is shown.
         let query = only(ui, |m| if let Msg::Query(q) = m { Some(q) } else { None }).merge(&shows.map(|_| String::new())).hold(self.query);
