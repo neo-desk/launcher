@@ -188,6 +188,75 @@ pub fn launch(app: &AppEntry) -> std::io::Result<()> {
     }
 }
 
+/// The folders [`discover`] reads apps from, for watching: an app added to
+/// one, or taken out, is noticed when it happens.
+pub fn folders() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = neo_desktop::fs::home_dir();
+        let mut out = Vec::new();
+        for root in [PathBuf::from("/Applications"), PathBuf::from("/System/Applications"), PathBuf::from("/System/Library/CoreServices/Applications"), home.join("Applications")] {
+            if !root.is_dir() {
+                continue;
+            }
+            // And the folders one level down that discover looks in.
+            for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() && path.extension().is_none_or(|e| e != "app") {
+                    out.push(path);
+                }
+            }
+            out.push(root);
+        }
+        out
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let home = neo_desktop::fs::home_dir();
+        let data_home = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+        let data_dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        let mut dirs = vec![data_home];
+        dirs.extend(data_dirs.split(':').map(PathBuf::from));
+        dirs.push(PathBuf::from("/var/lib/flatpak/exports/share"));
+        dirs.push(home.join(".local/share/flatpak/exports/share"));
+        dirs.into_iter().map(|d| d.join("applications")).filter(|d| d.is_dir()).collect()
+    }
+    #[cfg(windows)]
+    {
+        ["APPDATA", "ProgramData"].iter().filter_map(std::env::var_os).map(|b| PathBuf::from(b).join(r"Microsoft\Windows\Start Menu\Programs")).filter(|d| d.is_dir()).collect()
+    }
+}
+
+/// Whether the app is all there: on a Mac, a bundle being copied in has
+/// its Info.plist, and the icon file it names, only once the copy is far
+/// enough along, and an icon read before then would be the plain one.
+pub fn ready(app: &AppEntry) -> bool {
+    if app.path.extension().is_none_or(|e| e != "app") {
+        return true;
+    }
+    let Ok(plist) = std::fs::read_to_string(app.path.join("Contents/Info.plist")) else { return false };
+    let Some(icon) = plist_string(&plist, "CFBundleIconFile") else { return true };
+    let file = if icon.ends_with(".icns") { icon } else { format!("{icon}.icns") };
+    app.path.join("Contents/Resources").join(file).is_file()
+}
+
+/// What tells one copy of the app from the next put in its place: when its
+/// Info.plist, or the entry or shortcut, was last written.
+pub fn stamp(app: &AppEntry) -> Option<std::time::SystemTime> {
+    let file = if app.path.extension().is_some_and(|e| e == "app") { app.path.join("Contents/Info.plist") } else { app.path.clone() };
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+/// The text of `key` in a plain-text property list, if it is a string.
+fn plist_string(plist: &str, key: &str) -> Option<String> {
+    let tag = format!("<key>{key}</key>");
+    let after = &plist[plist.find(&tag)? + tag.len()..];
+    let start = after.find("<string>")? + "<string>".len();
+    let end = after[start..].find("</string>")?;
+    // Only the very next value: a key with no string value names nothing.
+    after[..after.find("<string>")?].trim().is_empty().then(|| after[start..start + end].trim().to_owned())
+}
+
 /// The app's own icon, where the platform makes it easy to read.
 pub fn icon(app: &AppEntry) -> Option<Image> {
     #[cfg(target_os = "macos")]
@@ -222,6 +291,24 @@ mod tests {
         assert_eq!((app.name.as_str(), app.exec.as_deref()), ("Files", Some("neo-files %f")), "actions do not override the app's own name");
         assert!(parse_desktop_entry("[Desktop Entry]\nType=Application\nName=Hidden\nExec=x\nNoDisplay=true\n", Path::new("x")).is_none());
         assert!(parse_desktop_entry("[Desktop Entry]\nType=Link\nName=Site\nURL=https://example.org\n", Path::new("x")).is_none());
+    }
+
+    #[test]
+    fn a_bundle_is_ready_once_its_icon_file_is_there() {
+        let dir = std::env::temp_dir().join(format!("neo-launcher-ready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = AppEntry { name: "Foo".into(), path: dir.join("Foo.app"), place: "Applications".into(), exec: None };
+        std::fs::create_dir_all(app.path.join("Contents/Resources")).unwrap();
+        assert!(!ready(&app) && stamp(&app).is_none(), "no Info.plist yet: still being copied");
+        std::fs::write(app.path.join("Contents/Info.plist"), "<plist><dict><key>CFBundleIconFile</key>\n<string>AppIcon</string></dict></plist>").unwrap();
+        assert!(!ready(&app), "its icon file is not there yet");
+        std::fs::write(app.path.join("Contents/Resources/AppIcon.icns"), "icns").unwrap();
+        assert!(ready(&app) && stamp(&app).is_some());
+        std::fs::write(app.path.join("Contents/Info.plist"), "<plist><dict><key>CFBundleName</key><string>Foo</string></dict></plist>").unwrap();
+        assert!(ready(&app), "an app that names no icon file is ready with its Info.plist");
+        let entry = AppEntry { name: "Bar".into(), path: dir.join("bar.desktop"), place: "Applications".into(), exec: Some("bar".into()) };
+        assert!(ready(&entry));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
