@@ -20,10 +20,12 @@
 mod apps;
 mod fuzzy;
 mod habit;
+mod watch;
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::SystemTime;
 use std::rc::Rc;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers as HotMods};
@@ -61,7 +63,10 @@ enum Msg {
     /// Show the bar for asking Apollo, or put it away.
     ToggleAsk,
     Hide,
-    Icons(Vec<(PathBuf, Image)>),
+    /// Icons read: each app's, with the stamp of the copy it was read from.
+    Icons(Vec<(PathBuf, Option<SystemTime>, Image)>),
+    /// An app was added to one of the folders, taken out or put back.
+    AppsChanged,
 }
 
 /// What the Launcher can be asked to do by name: from a key in its
@@ -276,27 +281,43 @@ impl Reactive for Launcher {
         // Nothing would bring a hidden window back without the shortcut.
         let quit = hides.gate(&has_hotkeys.map(|h| !h)).map(|_| true).hold(false);
 
-        // The apps, found again each time the list is shown, to pick up
-        // apps installed since the last time.
-        let found = only(ui, |m| matches!(m, Msg::Toggle).then_some(())).snapshot(&window, |(), w| w.shown && !w.asking).filter_map(|hides| (!hides).then(|| Rc::new(apps::discover())));
+        // The apps: found again whenever one of the folders they are in
+        // changes, as it happens, even while the list is showing; and each
+        // time the list is shown, in case a change went unseen.
+        let shown_again = only(ui, |m| matches!(m, Msg::Toggle).then_some(())).snapshot(&window, |(), w| w.shown && !w.asking).filter_map(|hides| (!hides).then_some(()));
+        let found = shown_again.merge(&only(ui, |m| matches!(m, Msg::AppsChanged).then_some(()))).map(|()| Rc::new(apps::discover()));
         let apps = found.hold(Rc::new(self.apps));
-        // Icons are read in the background, once it starts; the list works without them.
-        let icons = only(ui, |m| if let Msg::Icons(batch) = m { Some(batch) } else { None }).fold(Rc::new(HashMap::<PathBuf, Image>::new()), |icons, batch| {
+        // Icons are read in the background; the list works without them.
+        // Each is kept with the stamp of the copy it was read from, so that
+        // an app put back in its place (reinstalled) has its icon read again.
+        let icons = only(ui, |m| if let Msg::Icons(batch) = m { Some(batch) } else { None }).fold(Rc::new(HashMap::<PathBuf, (Option<SystemTime>, Image)>::new()), |icons, batch| {
             let mut icons = (**icons).clone();
-            icons.extend(batch);
+            icons.extend(batch.into_iter().map(|(path, stamp, image)| (path, (stamp, image))));
             Rc::new(icons)
         });
-        // Read for every app at the start, and again for each app found
-        // since without one: an app installed while the launcher runs (it
-        // stays running, hidden) would otherwise keep the plain glyph until
-        // the launcher was started again.
+        // Read on a thread: those that are all there first, then each that
+        // is still being copied in once it is (or after half a minute).
         fn read_icons(list: Vec<AppEntry>, proxy: neo::Proxy<Msg>) {
             if list.is_empty() {
                 return;
             }
             std::thread::spawn(move || {
-                for chunk in list.chunks(24) {
-                    let batch: Vec<(PathBuf, Image)> = chunk.iter().filter_map(|a| apps::icon(a).map(|i| (a.path.clone(), i))).collect();
+                let (ready, waiting): (Vec<AppEntry>, Vec<AppEntry>) = list.into_iter().partition(apps::ready);
+                let read = |a: &AppEntry| apps::icon(a).map(|i| (a.path.clone(), apps::stamp(a), i));
+                for chunk in ready.chunks(24) {
+                    let batch: Vec<_> = chunk.iter().filter_map(read).collect();
+                    if !batch.is_empty() && !proxy.send(Msg::Icons(batch)) {
+                        return;
+                    }
+                }
+                let since = std::time::Instant::now();
+                let mut waiting = waiting;
+                while !waiting.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let late = since.elapsed() > std::time::Duration::from_secs(30);
+                    let (now, still): (Vec<AppEntry>, Vec<AppEntry>) = waiting.into_iter().partition(|a| late || apps::ready(a));
+                    waiting = still;
+                    let batch: Vec<_> = now.iter().filter(|a| a.path.exists()).filter_map(read).collect();
                     if !batch.is_empty() && !proxy.send(Msg::Icons(batch)) {
                         return;
                     }
@@ -310,12 +331,16 @@ impl Reactive for Launcher {
             io.started
                 .listen(move |proxy| {
                     *reader.borrow_mut() = Some(proxy.clone());
-                    read_icons((*apps.sample()).clone(), proxy);
+                    read_icons((*apps.sample()).clone(), proxy.clone());
+                    let tell = proxy.clone();
+                    if let Err(e) = watch::watch(apps::folders, move || tell.send(Msg::AppsChanged)) {
+                        eprintln!("launcher: {e}; new apps show the next time the list is shown");
+                    }
                 })
                 .forever();
         }
         found
-            .snapshot(&icons, |apps, icons| apps.iter().filter(|a| !icons.contains_key(&a.path)).cloned().collect::<Vec<AppEntry>>())
+            .snapshot(&icons, |apps, icons| apps.iter().filter(|a| icons.get(&a.path).map(|(stamp, _)| *stamp) != Some(apps::stamp(a))).cloned().collect::<Vec<AppEntry>>())
             .listen(move |missing| {
                 if let Some(proxy) = reader.borrow().clone() {
                     read_icons(missing, proxy);
@@ -459,7 +484,7 @@ struct Screen {
     results: Rc<Vec<usize>>,
     selected: usize,
     apps: Rc<Vec<AppEntry>>,
-    icons: Rc<HashMap<PathBuf, Image>>,
+    icons: Rc<HashMap<PathBuf, (Option<SystemTime>, Image)>>,
     error: Option<String>,
     hotkeys: bool,
 }
@@ -485,7 +510,7 @@ impl Screen {
         let mut list = column().spacing(2.0).width(Length::Fill).padding([8.0, 6.0]);
         for (row_index, app_index) in self.results.iter().enumerate() {
             let app = &self.apps[*app_index];
-            let picture_or_glyph: Element<Msg> = match self.icons.get(&app.path) {
+            let picture_or_glyph: Element<Msg> = match self.icons.get(&app.path).map(|(_, image)| image) {
                 Some(image) => picture(image).width(30.0).height(30.0).into(),
                 None => container(icon(icons::APP_WINDOW).size(20.0).tone(Tone::Muted)).width(30.0).height(30.0).center().into(),
             };
