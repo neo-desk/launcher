@@ -421,8 +421,13 @@ impl Reactive for Launcher {
         shared.emit(&launched, "launched", |app| json!({ "app": app.name, "path": app.path.display().to_string() }));
         shared.emit(&outcomes.filter_map(|o| if let Outcome::Asked(q) = o { Some(q) } else { None }), "asked", |question| json!({ "question": question }));
 
-        // Where the screen is, from where the window is.
-        let screen = io.geometry.map(|g| g.screen).hold(Rect::ZERO);
+        // The display it is on, and how many of the system's pixels make
+        // one of its own there.
+        let on = io.geometry.map(|g| (g.screen, g.scale)).hold((Rect::ZERO, 0.0));
+        // The display being worked on when the window was called up, which
+        // it comes up on, wherever it was before.
+        let called_on = shows.snapshot(&on, move |_, (_, scale)| active_display(scale)).hold(None);
+        let screen = on.zip(&called_on, |(screen, _), called_on| called_on.unwrap_or(screen));
         let window_state = window.zip(&screen, |w, s| w.state(s));
 
         let screen_parts = window
@@ -434,7 +439,7 @@ impl Reactive for Launcher {
 
         let mut out = Outputs::new(view);
         out.title = Behavior::constant("Launcher".into());
-        out.window = WindowSettings { size: Size::new(WIDTH, HEIGHT), min_size: Some(Size::new(WIDTH, ASK_HEIGHT)), resizable: false, app_id: Some("org.neo.Launcher".into()), ..Default::default() };
+        out.window = WindowSettings { size: Size::new(WIDTH, HEIGHT), min_size: Some(Size::new(WIDTH, ASK_HEIGHT)), resizable: false, app_id: Some("org.neo.Launcher".into()), skip_taskbar: true, ..Default::default() };
         out.window_state = window_state;
         // Closing the window puts it away; the launcher stays.
         out.keep_open = Behavior::constant(true);
@@ -454,6 +459,20 @@ impl Reactive for Launcher {
         neo::themed(&mut out, &theme);
         (out, Running { window, query, apps, results, selected, error, shared })
     }
+}
+
+/// The display being worked on, where the system says. It is given in the
+/// system's pixels, made the window's own at the scale it is at now, as
+/// they are turned back when it is put there.
+fn active_display(scale: f32) -> Option<Rect> {
+    if scale <= 0.0 {
+        return None;
+    }
+    #[cfg(test)]
+    let active = tests::ACTIVE.get();
+    #[cfg(not(test))]
+    let active = neo_desktop::displays::active();
+    active.map(|(x, y, w, h)| Rect::new(x as f32 / scale, y as f32 / scale, w as f32 / scale, h as f32 / scale))
 }
 
 fn only<T: Clone + 'static>(event: &frp::Event<Msg>, f: impl Fn(Msg) -> Option<T> + 'static) -> frp::Event<T> {
@@ -612,6 +631,13 @@ fn snapshots(dir: PathBuf) {
 mod tests {
     use super::*;
     use neo::testing::ReactiveHarness;
+    use armature::App as _;
+    use neo::WindowGeometry;
+
+    thread_local! {
+        /// What the system says the display being worked on is.
+        pub static ACTIVE: Cell<Option<(i32, i32, i32, i32)>> = const { Cell::new(None) };
+    }
 
     fn app(name: &str) -> AppEntry {
         AppEntry { name: name.into(), path: PathBuf::from(format!("/Applications/{name}.app")), place: "Applications".into(), exec: None }
@@ -812,5 +838,27 @@ mod tests {
         assert_eq!(h.window_state().position, None, "until the screen is known");
         let w = Window::default();
         assert_eq!(w.state(Rect::new(0.0, 0.0, 1512.0, 982.0)).position, Some(Point::new(436.0, 216.0)));
+    }
+
+    #[test]
+    fn comes_up_on_the_display_it_was_called_on() {
+        let mut h = run(launcher());
+        let left = WindowGeometry { frame: Rect::ZERO, screen: Rect::new(-1512.0, 0.0, 1512.0, 982.0), scale: 2.0 };
+        h.app_mut().on_window_geometry(left);
+        assert_eq!(h.window_state().position, Some(Point::new(-1076.0, 216.0)), "where it is, until it is called up");
+        h.app_mut().send(Msg::Hide);
+        // Called up on the display to the right, while it was last on the
+        // left one. The system says it in its own pixels, two to one here.
+        ACTIVE.set(Some((0, 0, 3024, 1964)));
+        h.app_mut().send(Msg::Toggle);
+        assert_eq!(h.window_state().position, Some(Point::new(436.0, 216.0)));
+        // Its report of where it was before does not take it back.
+        h.app_mut().on_window_geometry(left);
+        assert_eq!(h.window_state().position, Some(Point::new(436.0, 216.0)));
+        // Where the system does not say, it stays on the display it is on.
+        ACTIVE.set(None);
+        h.app_mut().send(Msg::Hide);
+        h.app_mut().send(Msg::Toggle);
+        assert_eq!(h.window_state().position, Some(Point::new(-1076.0, 216.0)));
     }
 }

@@ -13,6 +13,10 @@ global-hotkey = "0.8"
 serde_json = "1.0.151"
 notify = "8"
 
+[dev-dependencies]
+# For a test to tell the running app where its window is, as the window does.
+armature.workspace = true
+
 [build-dependencies]
 cc = "1"
 
@@ -21,7 +25,7 @@ resolver = "3"
 members = ["xtask"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/neo-desk/launcher"
@@ -30,10 +34,10 @@ repository = "https://github.com/neo-desk/launcher"
 # once the toolkit has one).
 # To work on both side by side, see `.cargo/local.toml.example`.
 [workspace.dependencies]
-neo = { git = "https://github.com/neo-desk/toolkit", rev = "cf72270a6bd175aeaf5be1c56de6f977f6d641f3" }
-neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "cf72270a6bd175aeaf5be1c56de6f977f6d641f3" }
-neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "cf72270a6bd175aeaf5be1c56de6f977f6d641f3" }
-neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "cf72270a6bd175aeaf5be1c56de6f977f6d641f3" }
-neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "cf72270a6bd175aeaf5be1c56de6f977f6d641f3" }
+neo = { git = "https://github.com/neo-desk/toolkit", rev = "e5abfe1f9e9a0578f109468967ab2f2ee8613a8c" }
+neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "e5abfe1f9e9a0578f109468967ab2f2ee8613a8c" }
+neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "e5abfe1f9e9a0578f109468967ab2f2ee8613a8c" }
+neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "e5abfe1f9e9a0578f109468967ab2f2ee8613a8c" }
+neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "e5abfe1f9e9a0578f109468967ab2f2ee8613a8c" }
 armature-render = { git = "https://github.com/mcdearman/armature", rev = "5b5d5ddea4a24aaa680a7d40f41d91f6858bd95b" }
 armature = { git = "https://github.com/mcdearman/armature", rev = "5b5d5ddea4a24aaa680a7d40f41d91f6858bd95b" }

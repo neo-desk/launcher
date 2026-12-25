@@ -1571,8 +1571,8 @@ dependencies = [
 
 [[package]]
 name = "neo"
-version = "0.1.4"
-source = "git+https://github.com/neo-desk/toolkit?rev=cf72270a6bd175aeaf5be1c56de6f977f6d641f3#cf72270a6bd175aeaf5be1c56de6f977f6d641f3"
+version = "0.1.5"
+source = "git+https://github.com/neo-desk/toolkit?rev=e5abfe1f9e9a0578f109468967ab2f2ee8613a8c#e5abfe1f9e9a0578f109468967ab2f2ee8613a8c"
 dependencies = [
  "armature",
  "armature-render",
@@ -1581,8 +1581,8 @@ dependencies = [
 
 [[package]]
 name = "neo-desktop"
-version = "0.1.4"
-source = "git+https://github.com/neo-desk/toolkit?rev=cf72270a6bd175aeaf5be1c56de6f977f6d641f3#cf72270a6bd175aeaf5be1c56de6f977f6d641f3"
+version = "0.1.5"
+source = "git+https://github.com/neo-desk/toolkit?rev=e5abfe1f9e9a0578f109468967ab2f2ee8613a8c#e5abfe1f9e9a0578f109468967ab2f2ee8613a8c"
 dependencies = [
  "chrono",
  "flate2",
@@ -1597,8 +1597,9 @@ dependencies = [
 
 [[package]]
 name = "neo-launcher"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
+ "armature",
  "cc",
  "global-hotkey",
  "neo",
@@ -1609,16 +1610,16 @@ dependencies = [
 
 [[package]]
 name = "neo-theme"
-version = "0.1.4"
-source = "git+https://github.com/neo-desk/toolkit?rev=cf72270a6bd175aeaf5be1c56de6f977f6d641f3#cf72270a6bd175aeaf5be1c56de6f977f6d641f3"
+version = "0.1.5"
+source = "git+https://github.com/neo-desk/toolkit?rev=e5abfe1f9e9a0578f109468967ab2f2ee8613a8c#e5abfe1f9e9a0578f109468967ab2f2ee8613a8c"
 dependencies = [
  "armature-render",
 ]
 
 [[package]]
 name = "neo-xtask"
-version = "0.1.4"
-source = "git+https://github.com/neo-desk/toolkit?rev=cf72270a6bd175aeaf5be1c56de6f977f6d641f3#cf72270a6bd175aeaf5be1c56de6f977f6d641f3"
+version = "0.1.5"
+source = "git+https://github.com/neo-desk/toolkit?rev=e5abfe1f9e9a0578f109468967ab2f2ee8613a8c#e5abfe1f9e9a0578f109468967ab2f2ee8613a8c"
 dependencies = [
  "armature-render",
  "neo-desktop",
@@ -2739,10 +2740,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2944,7 +2945,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -3871,7 +3872,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "neo-theme",
  "neo-xtask",
