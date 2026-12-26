@@ -565,18 +565,10 @@ fn keep_at_startup(settings: bool) {
     if !installed {
         return;
     }
-    // Turned off in `launcher.conf`, or in Settings.
+    // Turned off in `launcher.conf`; Settings and `neo.toml` are asked by `keep`.
     let old = std::fs::read_to_string(neo_desktop::config_dir().join("launcher.conf")).unwrap_or_default().lines().any(|l| l.replace(' ', "") == "launch-at-startup=false");
-    let wanted = !old && settings && !neo_desktop::autostart::declined("org.neo.Launcher");
     let Ok(program) = std::env::current_exe() else { return };
-    let entry = neo_desktop::autostart::Entry { id: "org.neo.Launcher", name: "Launcher", program: &program, args: &["--hidden"] };
-    let _ = if !wanted {
-        neo_desktop::autostart::disable(&entry)
-    } else if !neo_desktop::autostart::is_enabled(&entry) {
-        neo_desktop::autostart::enable(&entry)
-    } else {
-        Ok(())
-    };
+    let _ = neo_desktop::autostart::keep(&neo_desktop::autostart::Entry { id: "org.neo.Launcher", name: "Launcher", program: &program, args: &["--hidden"] }, settings && !old);
 }
 
 fn main() {
@@ -640,7 +632,7 @@ mod tests {
     }
 
     fn app(name: &str) -> AppEntry {
-        AppEntry { name: name.into(), path: PathBuf::from(format!("/Applications/{name}.app")), place: "Applications".into(), exec: None }
+        AppEntry { name: name.into(), path: PathBuf::from(format!("/Applications/{name}.app")), place: "Applications".into(), exec: None, icon: None }
     }
 
     fn six() -> Vec<AppEntry> {

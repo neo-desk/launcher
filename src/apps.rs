@@ -14,6 +14,9 @@ pub struct AppEntry {
     pub place: String,
     /// The command to run on Linux, from the desktop entry's `Exec` line.
     pub exec: Option<String>,
+    /// Its icon on Linux, from the desktop entry's `Icon` line: a name in
+    /// the icon theme, or a file.
+    pub icon: Option<String>,
 }
 
 fn by_name(apps: &mut Vec<AppEntry>) {
@@ -32,7 +35,7 @@ pub fn discover() -> Vec<AppEntry> {
         let Some(name) = path.file_stem().map(|n| n.to_string_lossy().into_owned()) else { return };
         let place = path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let place = if place == "CoreServices" || place == "Applications" && path.starts_with("/System") { "System".to_string() } else { place };
-        apps.push(AppEntry { name, path: path.to_path_buf(), place, exec: None });
+        apps.push(AppEntry { name, path: path.to_path_buf(), place, exec: None, icon: None });
     }
     let is_app = |p: &Path| p.extension().is_some_and(|e| e == "app");
     for root in roots {
@@ -60,7 +63,7 @@ pub fn discover() -> Vec<AppEntry> {
 /// entries that are hidden or are not apps.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 pub fn parse_desktop_entry(text: &str, path: &Path) -> Option<AppEntry> {
-    let (mut name, mut exec, mut kind, mut hidden, mut main) = (None, None, None, false, false);
+    let (mut name, mut exec, mut kind, mut hidden, mut main, mut icon) = (None, None, None, false, false, None);
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -76,6 +79,7 @@ pub fn parse_desktop_entry(text: &str, path: &Path) -> Option<AppEntry> {
             "Name" => name = Some(value.trim().to_string()),
             "Exec" => exec = Some(value.trim().to_string()),
             "Type" => kind = Some(value.trim().to_string()),
+            "Icon" => icon = Some(value.trim().to_string()).filter(|i| !i.is_empty()),
             "NoDisplay" | "Hidden" if value.trim() == "true" => hidden = true,
             _ => {}
         }
@@ -83,7 +87,7 @@ pub fn parse_desktop_entry(text: &str, path: &Path) -> Option<AppEntry> {
     if hidden || kind.as_deref() != Some("Application") {
         return None;
     }
-    Some(AppEntry { name: name?, path: path.to_path_buf(), place: "Applications".into(), exec: Some(exec?) })
+    Some(AppEntry { name: name?, path: path.to_path_buf(), place: "Applications".into(), exec: Some(exec?), icon })
 }
 
 /// Desktop entries from every `applications` folder the session lists.
@@ -137,7 +141,7 @@ pub fn discover() -> Vec<AppEntry> {
                     continue;
                 }
                 let place = path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                apps.push(AppEntry { name, path, place: if place == "Programs" { "Start menu".into() } else { place }, exec: None });
+                apps.push(AppEntry { name, path, place: if place == "Programs" { "Start menu".into() } else { place }, exec: None, icon: None });
             }
         }
     }
@@ -257,7 +261,8 @@ fn plist_string(plist: &str, key: &str) -> Option<String> {
     after[..after.find("<string>")?].trim().is_empty().then(|| after[start..start + end].trim().to_owned())
 }
 
-/// The app's own icon, where the platform makes it easy to read.
+/// The app's own icon: from the system on macOS and Windows, and on Linux
+/// the one its desktop entry names, from the icon theme.
 pub fn icon(app: &AppEntry) -> Option<Image> {
     #[cfg(target_os = "macos")]
     {
@@ -280,8 +285,10 @@ pub fn icon(app: &AppEntry) -> Option<Image> {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        let _ = app;
-        None
+        // The themes' indexes are read the once, for all the apps.
+        static THEMES: std::sync::OnceLock<neo_desktop::icons::theme::Themes> = std::sync::OnceLock::new();
+        let themes = THEMES.get_or_init(neo_desktop::icons::theme::Themes::current);
+        neo_desktop::icons::theme::named(themes, app.icon.as_deref()?, 64)
     }
 }
 
@@ -293,7 +300,7 @@ mod tests {
     fn reads_desktop_entries() {
         let text = "[Desktop Entry]\nType=Application\nName=Files\nExec=neo-files %f\nIcon=org.neo.Files\n\n[Desktop Action new]\nName=New Window\nExec=neo-files --new\n";
         let app = parse_desktop_entry(text, Path::new("/usr/share/applications/org.neo.Files.desktop")).unwrap();
-        assert_eq!((app.name.as_str(), app.exec.as_deref()), ("Files", Some("neo-files %f")), "actions do not override the app's own name");
+        assert_eq!((app.name.as_str(), app.exec.as_deref(), app.icon.as_deref()), ("Files", Some("neo-files %f"), Some("org.neo.Files")), "actions do not override the app's own name");
         assert!(parse_desktop_entry("[Desktop Entry]\nType=Application\nName=Hidden\nExec=x\nNoDisplay=true\n", Path::new("x")).is_none());
         assert!(parse_desktop_entry("[Desktop Entry]\nType=Link\nName=Site\nURL=https://example.org\n", Path::new("x")).is_none());
     }
@@ -302,7 +309,7 @@ mod tests {
     fn a_bundle_is_ready_once_its_icon_file_is_there() {
         let dir = std::env::temp_dir().join(format!("neo-launcher-ready-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let app = AppEntry { name: "Foo".into(), path: dir.join("Foo.app"), place: "Applications".into(), exec: None };
+        let app = AppEntry { name: "Foo".into(), path: dir.join("Foo.app"), place: "Applications".into(), exec: None, icon: None };
         std::fs::create_dir_all(app.path.join("Contents/Resources")).unwrap();
         assert!(!ready(&app) && stamp(&app).is_none(), "no Info.plist yet: still being copied");
         std::fs::write(app.path.join("Contents/Info.plist"), "<plist><dict><key>CFBundleIconFile</key>\n<string>AppIcon</string></dict></plist>").unwrap();
@@ -311,7 +318,7 @@ mod tests {
         assert!(ready(&app) && stamp(&app).is_some());
         std::fs::write(app.path.join("Contents/Info.plist"), "<plist><dict><key>CFBundleName</key><string>Foo</string></dict></plist>").unwrap();
         assert!(ready(&app), "an app that names no icon file is ready with its Info.plist");
-        let entry = AppEntry { name: "Bar".into(), path: dir.join("bar.desktop"), place: "Applications".into(), exec: Some("bar".into()) };
+        let entry = AppEntry { name: "Bar".into(), path: dir.join("bar.desktop"), place: "Applications".into(), exec: Some("bar".into()), icon: None };
         assert!(ready(&entry));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -321,6 +328,19 @@ mod tests {
         assert_eq!(exec_command("neo-files %f"), "neo-files");
         assert_eq!(exec_command("firefox --name=%c %U"), "firefox --name=");
         assert_eq!(exec_command("sh -c \"echo 100%%\""), "sh -c \"echo 100%\"");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn an_app_has_the_icon_its_entry_names() {
+        let file = std::env::temp_dir().join(format!("neo-launcher-icon-{}.svg", std::process::id()));
+        std::fs::write(&file, r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><circle cx="24" cy="24" r="20" fill="#3f5bc4"/></svg>"##).unwrap();
+        let text = format!("[Desktop Entry]\nType=Application\nName=Mine\nExec=mine\nIcon={}\n", file.display());
+        let app = parse_desktop_entry(&text, Path::new("/x/mine.desktop")).unwrap();
+        let picture = icon(&app).expect("the file it names");
+        assert_eq!((picture.width(), picture.height()), (64, 64));
+        assert!(icon(&AppEntry { icon: None, ..app.clone() }).is_none() && icon(&AppEntry { icon: Some("no-such-icon-anywhere".into()), ..app }).is_none());
+        std::fs::remove_file(file).unwrap();
     }
 
     #[cfg(target_os = "macos")]
