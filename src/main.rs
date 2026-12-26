@@ -67,6 +67,9 @@ enum Msg {
     Icons(Vec<(PathBuf, Option<SystemTime>, Image)>),
     /// An app was added to one of the folders, taken out or put back.
     AppsChanged,
+    /// Start again on the version installed, as NeoToolbox's Restart
+    /// button asks.
+    Restart,
 }
 
 /// What the Launcher can be asked to do by name: from a key in its
@@ -82,6 +85,7 @@ fn commands() -> Commands<Msg> {
         .with("move", "N", "Moves the choice N matches down, or up if N is less than nothing.", |a| Ok(Msg::Move(a.number(0)? as isize)))
         .add("open", "Opens the chosen match, or asks Apollo what was typed in the bar for asking it.", || Msg::Launch)
         .with("open-match", "N", "Opens the Nth match in the list (1 is the first).", |a| Ok(Msg::LaunchAt((a.number(0)? as usize).saturating_sub(1))))
+        .restart(|| Msg::Restart)
         .event("shown", "asking", "The window was shown: as the list of apps, or as the bar for asking Apollo if asking is true.")
         .event("hidden", "", "The window was put away.")
         .event("launched", "app, path", "An app was opened from the list: its name, and where it is.")
@@ -405,6 +409,14 @@ impl Reactive for Launcher {
                 .forever();
         }
 
+        // Started again on the version installed, as NeoToolbox's Restart
+        // button asks. Nothing holds it: there is no work under way to lose.
+        only(ui, |m| matches!(m, Msg::Restart).then_some(()))
+            .listen(|()| {
+                neo_desktop::update::restart_when_free();
+            })
+            .forever();
+
         // What went wrong last, until what is typed or a new showing.
         let control = shared.control.clone();
         let failures = shared.poll.delay().filter_map(move |()| control.with(|c| c.take_failure()));
@@ -695,6 +707,14 @@ mod tests {
         assert!(window(&h).shown && !window(&h).asking && h.window_state().size == Some(Size::new(WIDTH, HEIGHT)));
         h.app_mut().send(Msg::ToggleAsk);
         assert!(window(&h).shown && window(&h).asking && query(&h).is_empty());
+    }
+
+    /// NeoToolbox's Restart button runs this. Nothing holds it: the
+    /// Launcher has no work under way that a restart would cut short.
+    #[test]
+    fn can_be_restarted_from_neo_toolbox() {
+        let run = neo_desktop::control::Invocation::new("launcher.updates.restart");
+        assert!(matches!(commands().resolve(&run), Ok(Msg::Restart)));
     }
 
     #[test]
