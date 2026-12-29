@@ -33,7 +33,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use neo::frp::{self, Behavior, Mut, Sink};
 use neo::prelude::*;
 use neo::{Image, Inputs, Key, Outputs, Point, Proxy, Reactive, Rect, Size, WindowState};
-use neo_desktop::control::Commands;
+use neo_desktop::control::{Commands, Effect, Reply};
 use neo_desktop::live::{Known, Live};
 use neo_desktop::reactive::Shared;
 use neo_desktop::Desktop;
@@ -70,6 +70,8 @@ enum Msg {
     /// Start again on the version installed, as NeoToolbox's Restart
     /// button asks.
     Restart,
+    /// `launcher.matches`, answered with the matches listed.
+    Matches(Reply),
 }
 
 /// What the Launcher can be asked to do by name: from a key in its
@@ -77,19 +79,30 @@ enum Msg {
 fn commands() -> Commands<Msg> {
     Commands::new("neo-launcher", "launcher")
         .add("toggle", "Shows the list of apps, or puts it away if it is showing.", || Msg::Toggle)
+        .effect(Effect::Change)
         .add("ask", "Shows the bar for asking Apollo, or puts it away if it is showing.", || Msg::ToggleAsk)
+        .effect(Effect::Change)
         .add("hide", "Puts the window away.", || Msg::Hide)
-        .with("search", "TEXT", "Puts TEXT in the search field, in place of what is there.", |a| Ok(Msg::Query(a.text(0)?)))
+        .effect(Effect::Change)
+        .with("search", "text: text", "Puts TEXT in the search field, in place of what is there.", |a| Ok(Msg::Query(a.text(0)?)))
+        .effect(Effect::Change)
+        .query("matches", "", "list {name: text, path: path, place: text}", "The matches listed now for what is typed, the best first: the Nth is the one `launcher.open-match N` opens.", |_, reply| Ok(Msg::Matches(reply)))
+        .effect(Effect::Read)
         .add("next", "Chooses the next match.", || Msg::Move(1))
+        .effect(Effect::Change)
         .add("previous", "Chooses the match before.", || Msg::Move(-1))
-        .with("move", "N", "Moves the choice N matches down, or up if N is less than nothing.", |a| Ok(Msg::Move(a.number(0)? as isize)))
+        .effect(Effect::Change)
+        .with("move", "n: integer", "Moves the choice N matches down, or up if N is less than nothing.", |a| Ok(Msg::Move(a.number(0)? as isize)))
+        .effect(Effect::Change)
         .add("open", "Opens the chosen match, or asks Apollo what was typed in the bar for asking it.", || Msg::Launch)
-        .with("open-match", "N", "Opens the Nth match in the list (1 is the first).", |a| Ok(Msg::LaunchAt((a.number(0)? as usize).saturating_sub(1))))
+        .effect(Effect::Change)
+        .with("open-match", "n: integer", "Opens the Nth match in the list (1 is the first).", |a| Ok(Msg::LaunchAt((a.number(0)? as usize).saturating_sub(1))))
+        .effect(Effect::Change)
         .restart(|| Msg::Restart)
-        .event("shown", "asking", "The window was shown: as the list of apps, or as the bar for asking Apollo if asking is true.")
+        .event("shown", "asking: bool", "The window was shown: as the list of apps, or as the bar for asking Apollo if asking is true.")
         .event("hidden", "", "The window was put away.")
-        .event("launched", "app, path", "An app was opened from the list: its name, and where it is.")
-        .event("asked", "question", "A question was handed to Apollo from the bar.")
+        .event("launched", "app: text, path: path", "An app was opened from the list: its name, and where it is.")
+        .event("asked", "question: text", "A question was handed to Apollo from the bar.")
 }
 
 fn history_path() -> PathBuf {
@@ -427,6 +440,12 @@ impl Reactive for Launcher {
             .merge(&shows.map(|_| None))
             .hold(None);
 
+        // Asked by name: the matches listed, the best first.
+        let asked = only(ui, |m| if let Msg::Matches(r) = m { Some(r) } else { None });
+        shared.answer(&asked, &results.zip(&apps, |r, apps| (r, apps)), |(results, apps)| {
+            json!(results.iter().filter_map(|i| apps.get(*i)).map(|a| json!({ "name": a.name, "path": a.path.display().to_string(), "place": a.place })).collect::<Vec<_>>())
+        });
+
         // What happened, for `neo watch` and hooks.
         shared.emit(&shows, "shown", |w| json!({ "asking": w.asking }));
         shared.emit(&hides.filter(|before| before.shown), "hidden", |_| json!({}));
@@ -732,6 +751,30 @@ mod tests {
         assert!(matches!(commands().resolve(&run), Ok(Msg::LaunchAt(1))));
         run.args = vec![];
         assert!(commands().resolve(&run).is_err(), "it needs to know which");
+    }
+
+    #[test]
+    fn a_typed_command_refuses_a_bad_argument_and_says_why() {
+        let run = |name: &str, args: Vec<serde_json::Value>| commands().resolve(&neo_desktop::control::Invocation { name: name.into(), args }).err();
+        assert_eq!(run("launcher.open-match", vec![json!(1.5)]).as_deref(), Some("launcher.open-match's argument 1 (n) should be a whole number, not 1.5 (launcher.open-match N)"));
+        assert_eq!(run("launcher.move", vec![json!("down")]).as_deref(), Some("launcher.move's argument 1 (n) should be a whole number, not “down” (launcher.move N)"));
+        assert!(run("launcher.search", vec![json!("a"), json!("b")]).unwrap().contains("at most 1 argument"));
+        for info in commands().commands() {
+            assert!(info.effect.is_some() && info.params.is_some(), "{} is typed and says its effect", info.name);
+        }
+    }
+
+    #[test]
+    fn the_matches_listed_are_answered_best_first() {
+        let mut h = run(launcher());
+        h.app_mut().send(Msg::Query("fi".into()));
+        let (m, answer) = h.app().handle().shared.control.with(|c| c.commands().resolve_asking(&neo_desktop::control::Invocation::new("launcher.matches"))).unwrap();
+        h.app_mut().send(m);
+        let got = answer.unwrap().wait().unwrap();
+        let listed: Vec<_> = got.as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(listed, names(&h), "as the list shows them");
+        assert_eq!(&listed[..2], ["Finder", "Firefox"]);
+        assert!(got[0]["path"].is_string() && got[0]["place"].is_string(), "{got}");
     }
 
     #[test]
